@@ -34,6 +34,41 @@ module Synth
       end
     end
 
+    # Normalize a type (class or instance) to a type instance
+    # This is shared logic used by both Schema and Array types
+    sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.untyped) }
+    def self.normalize_type_to_instance(type, options = {})
+      # If already a type instance (responds to generate), return as-is
+      if type.respond_to?(:generate) && !type.is_a?(Class)
+        return type
+      end
+
+      # If it's a built-in Ruby class, create corresponding Synth type instance
+      if type == ::Integer
+        return Synth::Type::Integer.new(**options)
+      elsif type == ::String
+        return Synth::Type::String.new(**options)
+      end
+
+      # If it's a Schema subclass, wrap it in NestedSchema
+      if type.is_a?(Class) && type < Synth::Schema
+        return Synth::Type::NestedSchema.new(schema_class: type)
+      end
+
+      # If it's a Synth::Type class, create instance with options
+      if type.is_a?(Class)
+        begin
+          return type.new(**options)
+        rescue ArgumentError
+          # Type doesn't accept these options, try without
+          return type.new
+        end
+      end
+
+      # Unknown type - return as-is and hope it works
+      type
+    end
+
     # Normalize to a Synth::Type instance
     sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.untyped) }
     def self.normalize_type(type, options = {})
@@ -56,30 +91,8 @@ module Synth
         return Synth::Type::Array.new(**merged_options)
       end
 
-      # If already a type instance (responds to generate), return as-is
-      if type.respond_to?(:generate) && !type.is_a?(Class)
-        return type
-      end
-
-      # If it's a built-in Ruby class, create corresponding Synth type instance
-      if type == ::Integer
-        return Synth::Type::Integer.new(**options)
-      elsif type == ::String
-        return Synth::Type::String.new(**options)
-      end
-
-      # If it's a class that can be instantiated, create instance with options
-      if type.is_a?(Class)
-        begin
-          return type.new(**options)
-        rescue ArgumentError
-          # Type doesn't accept these options, try without
-          return type.new
-        end
-      end
-
-      # Unknown type - return as-is and hope it works
-      type
+      # Use shared normalization logic
+      normalize_type_to_instance(type, options)
     end
 
     # Initialize with hash storage

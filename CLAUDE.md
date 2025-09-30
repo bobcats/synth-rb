@@ -49,12 +49,20 @@ This project follows **instance-based type configuration** rather than class-bas
 
 **User-facing API:**
 ```ruby
+class Address < Synth::Schema
+  field :street, Synth::Type::Name
+  field :city, Synth::Type::Name
+  field :zip, Synth::Type::Integer, range: 10000..99999
+end
+
 class User < Synth::Schema
   field :id, Synth::Type::Integer, range: 1..1000
   field :name, Synth::Type::Name
   field :email, Synth::Type::Email
   field :active, Synth::Type::Boolean, frequency: 0.8
   field :tags, Synth::Type::Array[String], length: 1..5
+  field :address, Address  # Nested schema
+  field :previous_addresses, Synth::Type::Array[Address], length: 0..3  # Array of schemas
 end
 
 users = User.generate(count: 100)
@@ -73,8 +81,9 @@ users = User.generate(count: 100)
 - Each type is a plain Ruby class with:
   - `initialize` accepting configuration (e.g., `range:`, `frequency:`, `length:`)
   - `#generate` instance method that produces a value
-- Types include: `Name`, `Email`, `Boolean`, `Integer`, `String`, `Array`
+- Types include: `Name`, `Email`, `Boolean`, `Integer`, `String`, `Array`, `NestedSchema`
 - `Array` is parameterized: `Array[ElementType]` returns a configured Array instance
+- `NestedSchema` wraps Schema classes and generates instances by calling `schema_class.generate(count: 1).first`
 
 **`lib/synth/schema.rb`** - Schema base class
 - `Synth::Schema` is an abstract base class for user-defined schemas
@@ -166,6 +175,29 @@ end
 ```
 
 The `[]` syntax is syntactic sugar for creating a configured Array instance.
+
+### Nested Schema Support
+
+Schemas can be nested arbitrarily deep. When a field's type is a Schema subclass:
+
+1. `normalize_type` detects `type < Synth::Schema`
+2. Wraps it in `Synth::Type::NestedSchema` instance
+3. During generation, `NestedSchema#generate` calls `schema_class.generate(count: 1).first`
+
+**Arrays of schemas** also work via the same mechanism:
+```ruby
+field :locations, Synth::Type::Array[Address], length: 2..5
+```
+
+The `Array.normalize_element_type` method delegates to `Schema.normalize_type_to_instance`, ensuring consistent type handling throughout.
+
+### Shared Type Normalization
+
+`Schema.normalize_type_to_instance` is the shared normalization logic used by:
+- `Schema.normalize_type` - for field types
+- `Array.normalize_element_type` - for array element types
+
+This eliminates code duplication and ensures Schema classes, built-in types (Integer, String), and Synth types are all handled consistently.
 
 ### Backward Compatibility in Schema
 

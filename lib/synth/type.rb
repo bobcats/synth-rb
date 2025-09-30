@@ -135,19 +135,33 @@ module Synth
       end
 
       # Normalize built-in Ruby types to Synth type instances
+      # Delegates to Schema's shared normalization logic
       sig { params(type: T.untyped).returns(T.untyped) }
       def self.normalize_element_type(type)
-        if type == ::Integer
-          Synth::Type::Integer.new
-        elsif type == ::String
-          Synth::Type::String.new
-        elsif type.is_a?(Class)
-          # It's a type class, create default instance
-          type.new
-        else
-          # Already an instance
-          type
-        end
+        # Use Schema's normalization to handle all type conversions consistently
+        # This ensures arrays of schemas work correctly
+        require_relative 'schema' unless defined?(Synth::Schema)
+        Synth::Schema.normalize_type_to_instance(type)
+      end
+    end
+
+    # Type wrapper for nested schemas
+    class NestedSchema
+      include Type
+      extend T::Sig
+
+      sig { returns(T.untyped) }
+      attr_reader :schema_class
+
+      sig { params(schema_class: T.untyped).void }
+      def initialize(schema_class:)
+        @schema_class = schema_class
+      end
+
+      sig { override.returns(T.untyped) }
+      def generate
+        # Generate a single instance of the nested schema
+        schema_class.generate(count: 1).first
       end
     end
   end
