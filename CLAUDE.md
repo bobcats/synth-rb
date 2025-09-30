@@ -53,12 +53,15 @@ class Address < Synth::Schema
   field :street, Synth::Type::Name
   field :city, Synth::Type::Name
   field :zip, Synth::Type::Integer, range: 10000..99999
+  field :unit, Synth::Type::Integer, range: 1..999, optional: 0.3  # 30% have unit numbers
 end
 
 class User < Synth::Schema
   field :id, Synth::Type::Integer, range: 1..1000
   field :name, Synth::Type::Name
   field :email, Synth::Type::Email
+  field :nickname, Synth::Type::Name, optional: true  # 50% present
+  field :bio, Synth::Type::Name, optional: 0.2  # 20% present
   field :active, Synth::Type::Boolean, frequency: 0.8
   field :tags, Synth::Type::Array[String], length: 1..5
   field :address, Address  # Nested schema
@@ -81,9 +84,10 @@ users = User.generate(count: 100)
 - Each type is a plain Ruby class with:
   - `initialize` accepting configuration (e.g., `range:`, `frequency:`, `length:`)
   - `#generate` instance method that produces a value
-- Types include: `Name`, `Email`, `Boolean`, `Integer`, `String`, `Array`, `NestedSchema`
+- Types include: `Name`, `Email`, `Boolean`, `Integer`, `String`, `Array`, `NestedSchema`, `Optional`
 - `Array` is parameterized: `Array[ElementType]` returns a configured Array instance
 - `NestedSchema` wraps Schema classes and generates instances by calling `schema_class.generate(count: 1).first`
+- `Optional` wraps any type and conditionally returns `nil` based on presence frequency
 
 **`lib/synth/schema.rb`** - Schema base class
 - `Synth::Schema` is an abstract base class for user-defined schemas
@@ -95,11 +99,13 @@ users = User.generate(count: 100)
 - `normalize_type(type, options)`: Converts classes to configured instances
 
 **Type Normalization Flow:**
-1. User writes: `field :id, Integer, range: 1..10`
-2. `Schema.field` calls `normalize_type(Integer, {range: 1..10})`
-3. Normalization detects `Integer` class → creates `Synth::Type::Integer.new(range: 1..10)`
-4. Configured instance stored in field definition
-5. During generation: calls `instance.generate` which uses stored config
+1. User writes: `field :id, Integer, range: 1..10, optional: 0.3`
+2. `Schema.field` calls `normalize_type(Integer, {range: 1..10, optional: 0.3})`
+3. Normalization extracts `optional: 0.3` from options
+4. Detects `Integer` class → creates `Synth::Type::Integer.new(range: 1..10)`
+5. Wraps in `Optional.new(wrapped_type: integer_instance, presence_frequency: 0.3)`
+6. Configured Optional instance stored in field definition
+7. During generation: calls `optional_instance.generate` which may return `nil` (70% chance) or delegates to `integer_instance.generate` (30% chance)
 
 ### Type Instance Architecture
 
@@ -119,9 +125,24 @@ class Boolean
     rand < frequency
   end
 end
+
+class Optional
+  include Type
+
+  attr_reader :wrapped_type, :presence_frequency
+
+  def initialize(wrapped_type:, presence_frequency: 0.5)
+    @wrapped_type = wrapped_type
+    @presence_frequency = presence_frequency
+  end
+
+  def generate
+    rand < presence_frequency ? wrapped_type.generate : nil
+  end
+end
 ```
 
-Configuration lives in the instance, not passed at generation time.
+Configuration lives in the instance, not passed at generation time. Wrapper types (like `Optional`, `Array`, `NestedSchema`) delegate to other type instances.
 
 ### Test Organization
 
@@ -190,6 +211,28 @@ field :locations, Synth::Type::Array[Address], length: 2..5
 ```
 
 The `Array.normalize_element_type` method delegates to `Schema.normalize_type_to_instance`, ensuring consistent type handling throughout.
+
+### Optional/Nullable Field Support
+
+Fields can be optional (may be `nil`) using the `optional:` parameter:
+
+**Syntax:**
+```ruby
+field :nickname, Synth::Type::Name, optional: true     # 50% present
+field :bio, Synth::Type::Name, optional: 0.3           # 30% present
+field :metadata, Integer, range: 1..100, optional: 0.0 # always nil
+```
+
+**Implementation:**
+1. `normalize_type` extracts `optional:` from options before processing
+2. Normalizes the base type to an instance
+3. If `optional` is present:
+   - Converts `true` → 0.5 (50% presence frequency)
+   - Uses numeric value as presence frequency (0.0 = always nil, 1.0 = never nil)
+   - Wraps type instance in `Synth::Type::Optional` with the frequency
+4. `Optional#generate` returns `nil` with probability `(1 - presence_frequency)`, otherwise delegates to wrapped type
+
+This works with any type including nested schemas and arrays.
 
 ### Shared Type Normalization
 

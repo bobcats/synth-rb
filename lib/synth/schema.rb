@@ -4,6 +4,26 @@
 require "sorbet-runtime"
 
 module Synth
+  # Base class for synthetic data schemas
+  #
+  # Schema provides a declarative DSL for defining synthetic data generators.
+  # Subclass Schema and use the `field` class method to define your data structure.
+  #
+  # Usage:
+  #   class User < Synth::Schema
+  #     field :name, Synth::Type::Name
+  #     field :age, Integer, range: 18..65
+  #     field :email, Synth::Type::Email, optional: 0.8
+  #   end
+  #
+  #   users = User.generate(count: 100)
+  #
+  # Features:
+  # - Built-in Ruby types (Integer, String) are automatically wrapped in Synth types
+  # - All types support options passed as keyword arguments
+  # - Nested schemas supported by using another Schema class as a field type
+  # - Arrays supported via Synth::Type::Array[ElementType]
+  # - Optional/nullable fields via optional: parameter
   class Schema
     extend T::Sig
     extend T::Helpers
@@ -20,7 +40,22 @@ module Synth
       @fields ||= {}
     end
 
-    # Define a field
+    # Define a field on the schema
+    #
+    # Creates a field definition and generates an accessor method.
+    # The type will be normalized to a configured type instance.
+    #
+    # @param name [Symbol] Field name
+    # @param type [Class, Object] Type class or instance
+    # @param options [Hash] Configuration options for the type
+    #
+    # Examples:
+    #   field :id, Integer                              # Uses default range
+    #   field :age, Integer, range: 18..65              # Custom range
+    #   field :active, Synth::Type::Boolean             # Uses default frequency
+    #   field :verified, Synth::Type::Boolean, frequency: 0.8
+    #   field :nickname, String, optional: true         # 50% nil
+    #   field :bio, String, optional: 0.3               # 30% present, 70% nil
     sig { params(name: Symbol, type: T.untyped, options: T.untyped).void }
     def self.field(name, type, **options)
       # Convert type to a configured instance
@@ -35,7 +70,18 @@ module Synth
     end
 
     # Normalize a type (class or instance) to a type instance
-    # This is shared logic used by both Schema and Array types
+    #
+    # This is shared logic used by both Schema.field and Array element type normalization.
+    # It handles multiple input formats and converts them to configured type instances:
+    #
+    # - Type instances (already configured) → returned as-is
+    # - Built-in Ruby classes (Integer, String) → wrapped in corresponding Synth::Type
+    # - Schema subclasses → wrapped in NestedSchema
+    # - Synth::Type classes → instantiated with provided options
+    #
+    # @param type [Class, Object] The type to normalize (class or instance)
+    # @param options [Hash] Configuration options to pass to the type constructor
+    # @return [Object] A configured type instance that responds to #generate
     sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.untyped) }
     def self.normalize_type_to_instance(type, options = {})
       # If already a type instance (responds to generate), return as-is
@@ -69,10 +115,25 @@ module Synth
       type
     end
 
-    # Normalize to a Synth::Type instance
+    # Normalize to a Synth::Type instance with optional wrapping
+    #
+    # This is the main entry point for field type normalization. It:
+    # 1. Extracts and handles the :optional parameter
+    # 2. Handles special case of Array instances with additional options (merging configuration)
+    # 3. Delegates to normalize_type_to_instance for basic type conversion
+    # 4. Wraps in Optional type if :optional parameter was provided
+    #
+    # @param type [Class, Object] The type to normalize
+    # @param options [Hash] Configuration options, may include :optional
+    # @return [Object] A configured type instance, possibly wrapped in Optional
     sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.untyped) }
     def self.normalize_type(type, options = {})
+      # Extract optional from options before processing
+      optional_value = options.delete(:optional)
+
       # Special case: If it's an Array instance with additional options, recreate with merged options
+      # This allows syntax like: field :tags, Synth::Type::Array[String], length: 10
+      # where Array[String] already created an instance, but we need to merge the length option
       if type.is_a?(Synth::Type::Array) && !options.empty?
         merged_options = {}
 
@@ -88,11 +149,27 @@ module Synth
 
         merged_options[:length] = options[:length] || type.length
         merged_options[:element_options] = element_options
-        return Synth::Type::Array.new(**merged_options)
+        type_instance = Synth::Type::Array.new(**merged_options)
+      else
+        # Use shared normalization logic
+        type_instance = normalize_type_to_instance(type, options)
       end
 
-      # Use shared normalization logic
-      normalize_type_to_instance(type, options)
+      # If optional is specified, wrap in Optional type
+      if optional_value
+        presence_frequency = if optional_value == true
+                               Synth::Type::DEFAULT_PRESENCE_FREQUENCY  # optional: true means 50% presence
+                             else
+                               optional_value.to_f  # Use the numeric value
+                             end
+
+        return Synth::Type::Optional.new(
+          wrapped_type: type_instance,
+          presence_frequency: presence_frequency
+        )
+      end
+
+      type_instance
     end
 
     # Initialize with hash storage
@@ -119,6 +196,12 @@ module Synth
     end
 
     # Generate a value for a type instance
+    #
+    # Delegates to the type instance's #generate method. All Synth types
+    # implement this protocol.
+    #
+    # @param type_instance [Object] A type instance that responds to #generate
+    # @return [Object] The generated value
     sig { params(type_instance: T.untyped).returns(T.untyped) }
     def self.generate_value(type_instance)
       # All type instances should respond to .generate
