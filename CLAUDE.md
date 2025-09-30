@@ -1,0 +1,177 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+**synth-rb** is a pure Ruby synthetic data generator with first-class Sorbet support. Users define schemas using typed classes and generate realistic test data powered by the Faker gem.
+
+## Commands
+
+### Testing
+```bash
+# Run all tests
+bundle exec rspec
+
+# Run integration tests only
+bundle exec rspec spec/synth/integration/
+
+# Run a specific test file
+bundle exec rspec spec/synth/types/boolean_spec.rb
+
+# Run a specific test by line number
+bundle exec rspec spec/synth/integration/array_fields_spec.rb:10
+
+# Run tests with Rake (includes RuboCop)
+rake spec
+```
+
+### Development
+```bash
+# Install dependencies
+bin/setup
+
+# Interactive console with gem loaded
+bin/console
+
+# Run linter
+bundle exec rubocop
+
+# Run both tests and linter
+rake
+```
+
+## Architecture
+
+### Core Design Philosophy
+
+This project follows **instance-based type configuration** rather than class-based generation. Each type is a configured instance that knows how to generate values.
+
+**User-facing API:**
+```ruby
+class User < Synth::Schema
+  field :id, Synth::Type::Integer, range: 1..1000
+  field :name, Synth::Type::Name
+  field :email, Synth::Type::Email
+  field :active, Synth::Type::Boolean, frequency: 0.8
+  field :tags, Synth::Type::Array[String], length: 1..5
+end
+
+users = User.generate(count: 100)
+```
+
+**Internal behavior:**
+- `Schema.field` accepts a type class + options (e.g., `Integer, range: 1..10`)
+- `Schema.normalize_type` converts the class + options into a configured type instance (e.g., `Integer.new(range: 1..10)`)
+- Each field stores a fully-configured type instance
+- Generation calls `type_instance.generate` on each stored instance
+
+### Key Components
+
+**`lib/synth/type.rb`** - Type system base
+- `Synth::Type` is a module that all types include
+- Each type is a plain Ruby class with:
+  - `initialize` accepting configuration (e.g., `range:`, `frequency:`, `length:`)
+  - `#generate` instance method that produces a value
+- Types include: `Name`, `Email`, `Boolean`, `Integer`, `String`, `Array`
+- `Array` is parameterized: `Array[ElementType]` returns a configured Array instance
+
+**`lib/synth/schema.rb`** - Schema base class
+- `Synth::Schema` is an abstract base class for user-defined schemas
+- `field(name, type, **options)`:
+  - Normalizes type class + options → type instance
+  - Stores instance in `fields` hash
+  - Defines accessor method
+- `generate(count:, seed:)`: Creates N instances with generated data
+- `normalize_type(type, options)`: Converts classes to configured instances
+
+**Type Normalization Flow:**
+1. User writes: `field :id, Integer, range: 1..10`
+2. `Schema.field` calls `normalize_type(Integer, {range: 1..10})`
+3. Normalization detects `Integer` class → creates `Synth::Type::Integer.new(range: 1..10)`
+4. Configured instance stored in field definition
+5. During generation: calls `instance.generate` which uses stored config
+
+### Type Instance Architecture
+
+All types follow the same pattern:
+
+```ruby
+class Boolean
+  include Type
+
+  attr_reader :frequency
+
+  def initialize(frequency: 0.5)
+    @frequency = frequency
+  end
+
+  def generate
+    rand < frequency
+  end
+end
+```
+
+Configuration lives in the instance, not passed at generation time.
+
+### Test Organization
+
+- `spec/synth/` - Unit tests for Schema and Type base classes
+- `spec/synth/types/` - Unit tests for individual type classes
+- `spec/synth/integration/` - End-to-end tests showing complete workflows
+
+Integration tests demonstrate real-world usage patterns and should pass with the public API. Unit tests may use internal APIs and need updating when refactoring internals.
+
+## Development Approach
+
+This project uses strict **Test-Driven Development (TDD)** with Red-Green-Refactor cycles:
+
+1. **RED**: Write failing test
+2. **GREEN**: Write minimal code to pass
+3. **REFACTOR**: Clean up while keeping tests green
+
+The TDD plan is tracked in `doc/tasks/002-synthrb-pure-ruby/tdd_plan.md`.
+
+## Sorbet Integration
+
+- All library code uses `# typed: strict`
+- Runtime type checking via `sorbet-runtime` gem
+- Use `::Integer`, `::String`, `::Array`, `::Range` to reference Ruby built-in classes and avoid conflicts with `Synth::Type::Integer`, `Synth::Type::String`, etc.
+- Type signatures required on all public methods
+
+## Key Implementation Details
+
+### Built-in Type Normalization
+
+`Schema.normalize_type` handles Ruby built-in classes:
+- `Integer` → `Synth::Type::Integer.new(**options)`
+- `String` → `Synth::Type::String.new(**options)`
+
+This allows users to write `field :id, Integer, range: 1..10` instead of requiring `Synth::Type::Integer`.
+
+### Array Type Parameterization
+
+`Synth::Type::Array[ElementType]` uses a class method that returns a configured instance:
+
+```ruby
+class Array
+  def self.[](element_type, length: (1..5), element_options: {})
+    new(
+      element_type: normalize_element_type(element_type),
+      length: length,
+      element_options: element_options
+    )
+  end
+end
+```
+
+The `[]` syntax is syntactic sugar for creating a configured Array instance.
+
+### Backward Compatibility in Schema
+
+`Schema.normalize_type` handles both:
+- Type classes with options: `Integer, range: 1..10`
+- Pre-configured instances: `Integer.new(range: 1..10)`
+- Array instances with additional options (merges them)
+
+This ensures flexibility in how users define fields.
