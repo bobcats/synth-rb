@@ -49,6 +49,14 @@ This project follows **instance-based type configuration** rather than class-bas
 
 **User-facing API:**
 ```ruby
+class Status < T::Enum
+  enums do
+    Active = new
+    Inactive = new
+    Pending = new
+  end
+end
+
 class Address < Synth::Schema
   field :street, Synth::Type::Name
   field :city, Synth::Type::Name
@@ -63,6 +71,7 @@ class User < Synth::Schema
   field :nickname, Synth::Type::Name, optional: true  # 50% present
   field :bio, Synth::Type::Name, optional: 0.2  # 20% present
   field :active, Synth::Type::Boolean, frequency: 0.8
+  field :status, Status  # T::Enum field
   field :tags, Synth::Type::Array[String], length: 1..5
   field :address, Address  # Nested schema
   field :previous_addresses, Synth::Type::Array[Address], length: 0..3  # Array of schemas
@@ -84,10 +93,25 @@ users = User.generate(count: 100)
 - Each type is a plain Ruby class with:
   - `initialize` accepting configuration (e.g., `range:`, `frequency:`, `length:`)
   - `#generate` instance method that produces a value
-- Types include: `Name`, `Email`, `Boolean`, `Integer`, `String`, `Array`, `NestedSchema`, `Optional`
-- `Array` is parameterized: `Array[ElementType]` returns a configured Array instance
-- `NestedSchema` wraps Schema classes and generates instances by calling `schema_class.generate(count: 1).first`
-- `Optional` wraps any type and conditionally returns `nil` based on presence frequency
+- **Concrete types** (generate specific data):
+  - `Name` - Person names via Faker
+  - `Email` - Email addresses via Faker
+  - `Phone` - Phone numbers via Faker
+  - `City` - City names via Faker
+  - `Company` - Company names via Faker
+  - `Word` - Single words via Faker
+  - `Sentence` - Sentences via Faker
+  - `Paragraph` - Paragraphs via Faker
+  - `UUID` - UUIDs via SecureRandom
+  - `Boolean` - true/false with configurable frequency
+  - `Integer` - Integers with configurable range
+  - `String` - Random words (alias for Word)
+  - `Time` - Times with configurable range
+- **Wrapper types** (modify other types):
+  - `Array` - Parameterized collections: `Array[ElementType]`
+  - `NestedSchema` - Wraps Schema classes for nested objects
+  - `Enum` - Wraps T::Enum classes for union types
+  - `Optional` - Wraps any type to conditionally return `nil`
 
 **`lib/synth/schema.rb`** - Schema base class
 - `Synth::Schema` is an abstract base class for user-defined schemas
@@ -233,6 +257,110 @@ field :metadata, Integer, range: 1..100, optional: 0.0 # always nil
 4. `Optional#generate` returns `nil` with probability `(1 - presence_frequency)`, otherwise delegates to wrapped type
 
 This works with any type including nested schemas and arrays.
+
+### T::Enum Support
+
+Fields can use Sorbet's T::Enum classes for union/variant types:
+
+**Syntax:**
+```ruby
+class Status < T::Enum
+  enums do
+    Active = new
+    Inactive = new
+    Pending = new
+  end
+end
+
+class Order < Synth::Schema
+  field :id, Integer, range: 1..1000
+  field :status, Status  # T::Enum field
+end
+```
+
+**Implementation:**
+1. `normalize_type_to_instance` detects T::Enum subclasses by checking if the class responds to `.values` and returns an array
+2. Wraps the enum class in `Synth::Type::Enum`
+3. `Enum#generate` calls `enum_class.values.sample` to randomly select an enum value
+4. Generated value is an actual enum instance (e.g., `Status::Active`)
+
+This allows type-safe union types with automatic random selection from the defined enum values.
+
+### Time Support
+
+Fields can use Ruby's Time class for temporal data generation:
+
+**Syntax:**
+```ruby
+class Event < Synth::Schema
+  field :id, Integer, range: 1..1000
+  field :created_at, Time  # Uses default range (past year to now)
+  field :scheduled_for, Time, range: Time.new(2024, 1, 1)..Time.new(2024, 12, 31)
+  field :deleted_at, Time, optional: 0.2  # 20% of events have a deletion time
+end
+```
+
+**Implementation:**
+1. `normalize_type_to_instance` detects the Time class and wraps it in `Synth::Type::Time`
+2. `Time#initialize` accepts a `range:` parameter (defaults to 1 year ago to now)
+3. `Time#generate` converts the time range to timestamps, generates a random float between them, and converts back to Time
+4. Works seamlessly with optional fields and seeding for reproducibility
+
+**Examples:**
+```ruby
+# Default range (past year)
+field :created_at, Time
+
+# Custom range
+field :event_date, Time, range: Time.new(2024, 1, 1)..Time.new(2024, 12, 31)
+
+# Narrow range (specific day and hour)
+field :meeting_time, Time, range: Time.new(2024, 6, 15, 9, 0, 0)..Time.new(2024, 6, 15, 17, 0, 0)
+
+# Optional time field
+field :deleted_at, Time, optional: 0.1  # 10% have deletion timestamp
+```
+
+### Additional Custom Types
+
+The library includes several additional custom types powered by Faker and Ruby's standard library:
+
+**Faker-based types:**
+```ruby
+# Contact information
+field :phone, Synth::Type::Phone        # → Faker::PhoneNumber.phone_number
+field :city, Synth::Type::City          # → Faker::Address.city
+field :company, Synth::Type::Company    # → Faker::Company.name
+
+# Text content
+field :keyword, Synth::Type::Word       # → Faker::Lorem.word (single word)
+field :title, Synth::Type::Sentence     # → Faker::Lorem.sentence
+field :description, Synth::Type::Paragraph  # → Faker::Lorem.paragraph
+
+# Unique identifiers
+field :id, Synth::Type::UUID            # → SecureRandom.uuid
+```
+
+**Complete example:**
+```ruby
+class Profile < Synth::Schema
+  field :user_id, Synth::Type::UUID
+  field :name, Synth::Type::Name
+  field :email, Synth::Type::Email
+  field :phone, Synth::Type::Phone
+  field :city, Synth::Type::City
+  field :company, Synth::Type::Company
+  field :bio, Synth::Type::Paragraph
+  field :keywords, Synth::Type::Array[Synth::Type::Word], length: 3..7
+end
+
+profiles = Profile.generate(count: 100)
+```
+
+All custom types work seamlessly with:
+- Optional fields: `field :phone, Synth::Type::Phone, optional: 0.8`
+- Arrays: `field :cities, Synth::Type::Array[Synth::Type::City], length: 2..5`
+- Seeding for reproducibility: `Profile.generate(count: 10, seed: 42)`
 
 ### Shared Type Normalization
 

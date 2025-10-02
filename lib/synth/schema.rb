@@ -75,7 +75,8 @@ module Synth
     # It handles multiple input formats and converts them to configured type instances:
     #
     # - Type instances (already configured) → returned as-is
-    # - Built-in Ruby classes (Integer, String) → wrapped in corresponding Synth::Type
+    # - Built-in Ruby classes (Integer, String, Time) → wrapped in corresponding Synth::Type
+    # - T::Enum subclasses → wrapped in Enum
     # - Schema subclasses → wrapped in NestedSchema
     # - Synth::Type classes → instantiated with provided options
     #
@@ -94,6 +95,21 @@ module Synth
         return Synth::Type::Integer.new(**options)
       elsif type == ::String
         return Synth::Type::String.new(**options)
+      elsif type == ::Time
+        return Synth::Type::Time.new(**options)
+      end
+
+      # If it's a T::Enum subclass, wrap it in Enum
+      if type.is_a?(Class) && type.respond_to?(:values)
+        # T::Enum classes have a .values method that returns all enum instances
+        begin
+          # Try to call .values to verify it's a T::Enum
+          if type.values.is_a?(::Array)
+            return Synth::Type::Enum.new(enum_class: type)
+          end
+        rescue
+          # Not a T::Enum, continue to other checks
+        end
       end
 
       # If it's a Schema subclass, wrap it in NestedSchema

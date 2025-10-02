@@ -5,16 +5,18 @@ RSpec.describe Synth::Type::Name do
     expect(Synth::Type::Name.included_modules).to include(Synth::Type)
   end
 
-  describe ".generate" do
+  describe "#generate" do
     it "returns a String" do
-      result = Synth::Type::Name.generate
+      name_type = Synth::Type::Name.new
+      result = name_type.generate
       expect(result).to be_a(String)
     end
 
     it "calls Faker::Name.name" do
       allow(Faker::Name).to receive(:name).and_return("John Doe")
 
-      result = Synth::Type::Name.generate
+      name_type = Synth::Type::Name.new
+      result = name_type.generate
 
       expect(Faker::Name).to have_received(:name)
       expect(result).to eq("John Doe")
