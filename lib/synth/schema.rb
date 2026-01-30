@@ -24,6 +24,7 @@ module Synth
   # - Nested schemas supported by using another Schema class as a field type
   # - Arrays supported via Synth::Type::Array[ElementType]
   # - Optional/nullable fields via optional: parameter
+  # rubocop:disable Metrics/ClassLength
   class Schema
     extend T::Sig
     extend T::Helpers
@@ -86,49 +87,56 @@ module Synth
     sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.untyped) }
     def self.normalize_type_to_instance(type, options = {})
       # If already a type instance (responds to generate), return as-is
-      if type.respond_to?(:generate) && !type.is_a?(Class)
-        return type
-      end
+      return type if type.respond_to?(:generate) && !type.is_a?(Class)
 
-      # If it's a built-in Ruby class, create corresponding Synth type instance
-      if type == ::Integer
-        return Synth::Type::Integer.new(**options)
-      elsif type == ::String
-        return Synth::Type::String.new(**options)
-      elsif type == ::Time
-        return Synth::Type::Time.new(**options)
-      end
+      # Try each type conversion strategy in order
+      result = convert_builtin_type(type, options) ||
+               convert_enum_type(type) ||
+               convert_schema_type(type)
 
-      # If it's a T::Enum subclass, wrap it in Enum
-      if type.is_a?(Class) && type.respond_to?(:values)
-        # T::Enum classes have a .values method that returns all enum instances
-        begin
-          # Try to call .values to verify it's a T::Enum
-          if type.values.is_a?(::Array)
-            return Synth::Type::Enum.new(enum_class: type)
-          end
-        rescue
-          # Not a T::Enum, continue to other checks
-        end
-      end
+      return result if result
 
-      # If it's a Schema subclass, wrap it in NestedSchema
-      if type.is_a?(Class) && type < Synth::Schema
-        return Synth::Type::NestedSchema.new(schema_class: type)
-      end
+      # Try generic Synth::Type class instantiation
+      convert_synth_type(type, options) || type
+    end
 
-      # If it's a Synth::Type class, create instance with options
-      if type.is_a?(Class)
-        begin
-          return type.new(**options)
-        rescue ArgumentError
-          # Type doesn't accept these options, try without
-          return type.new
-        end
-      end
+    # Convert built-in Ruby classes to Synth types
+    sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.nilable(T.untyped)) }
+    def self.convert_builtin_type(type, options)
+      return Synth::Type::Integer.new(**options) if type == ::Integer
+      return Synth::Type::String.new(**options) if type == ::String
+      return Synth::Type::Time.new(**options) if type == ::Time
 
-      # Unknown type - return as-is and hope it works
-      type
+      nil
+    end
+
+    # Convert T::Enum classes to Synth::Type::Enum
+    sig { params(type: T.untyped).returns(T.nilable(T.untyped)) }
+    def self.convert_enum_type(type)
+      return unless type.is_a?(Class) && type.respond_to?(:values)
+
+      # Verify it's actually a T::Enum by checking if .values returns an array
+      Synth::Type::Enum.new(enum_class: type) if type.values.is_a?(::Array)
+    rescue StandardError
+      # Not a valid T::Enum
+      nil
+    end
+
+    # Convert Schema subclasses to NestedSchema
+    sig { params(type: T.untyped).returns(T.nilable(T.untyped)) }
+    def self.convert_schema_type(type)
+      Synth::Type::NestedSchema.new(schema_class: type) if type.is_a?(Class) && type < Synth::Schema
+    end
+
+    # Convert Synth::Type classes to instances
+    sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.nilable(T.untyped)) }
+    def self.convert_synth_type(type, options)
+      return unless type.is_a?(Class)
+
+      # Try to instantiate with options, fallback to no options if that fails
+      type.new(**options)
+    rescue ArgumentError
+      type.new
     end
 
     # Normalize to a Synth::Type instance with optional wrapping
@@ -144,48 +152,59 @@ module Synth
     # @return [Object] A configured type instance, possibly wrapped in Optional
     sig { params(type: T.untyped, options: T::Hash[Symbol, T.untyped]).returns(T.untyped) }
     def self.normalize_type(type, options = {})
-      # Extract optional from options before processing
       optional_value = options.delete(:optional)
 
-      # Special case: If it's an Array instance with additional options, recreate with merged options
-      # This allows syntax like: field :tags, Synth::Type::Array[String], length: 10
-      # where Array[String] already created an instance, but we need to merge the length option
-      if type.is_a?(Synth::Type::Array) && !options.empty?
-        merged_options = {}
+      type_instance = if type.is_a?(Synth::Type::Array) && !options.empty?
+                        merge_array_options(type, options)
+                      else
+                        normalize_type_to_instance(type, options)
+                      end
 
-        # If element_options changed, need to recreate element_type with new options
-        element_options = options[:element_options] || type.element_options
-        if options[:element_options] && type.element_type.is_a?(Synth::Type::Integer)
-          merged_options[:element_type] = Synth::Type::Integer.new(**element_options)
-        elsif options[:element_options] && type.element_type.is_a?(Synth::Type::String)
-          merged_options[:element_type] = Synth::Type::String.new(**element_options)
-        else
-          merged_options[:element_type] = type.element_type
-        end
+      wrap_optional(type_instance, optional_value)
+    end
 
-        merged_options[:length] = options[:length] || type.length
-        merged_options[:element_options] = element_options
-        type_instance = Synth::Type::Array.new(**merged_options)
-      else
-        # Use shared normalization logic
-        type_instance = normalize_type_to_instance(type, options)
+    # Merge additional options into an existing Array instance
+    sig { params(array_type: Synth::Type::Array, options: T::Hash[Symbol, T.untyped]).returns(Synth::Type::Array) }
+    def self.merge_array_options(array_type, options)
+      element_options = options[:element_options] || array_type.element_options
+      element_type = recreate_element_type(array_type.element_type, options[:element_options], element_options)
+
+      Synth::Type::Array.new(
+        element_type: element_type,
+        length: options[:length] || array_type.length,
+        element_options: element_options
+      )
+    end
+
+    # Recreate element type with new options if needed
+    sig do
+      params(
+        element_type: T.untyped,
+        has_new_options: T.untyped,
+        element_options: T::Hash[Symbol, T.untyped]
+      ).returns(T.untyped)
+    end
+    def self.recreate_element_type(element_type, has_new_options, element_options)
+      return element_type unless has_new_options
+
+      case element_type
+      when Synth::Type::Integer then Synth::Type::Integer.new(**element_options)
+      when Synth::Type::String then Synth::Type::String.new(**element_options)
+      else element_type
       end
+    end
 
-      # If optional is specified, wrap in Optional type
-      if optional_value
-        presence_frequency = if optional_value == true
-                               Synth::Type::DEFAULT_PRESENCE_FREQUENCY  # optional: true means 50% presence
-                             else
-                               optional_value.to_f  # Use the numeric value
-                             end
+    # Wrap a type instance in Optional if optional_value is present
+    sig { params(type_instance: T.untyped, optional_value: T.untyped).returns(T.untyped) }
+    def self.wrap_optional(type_instance, optional_value)
+      return type_instance unless optional_value
 
-        return Synth::Type::Optional.new(
-          wrapped_type: type_instance,
-          presence_frequency: presence_frequency
-        )
-      end
+      presence_frequency = optional_value == true ? Synth::Type::DEFAULT_PRESENCE_FREQUENCY : optional_value.to_f
 
-      type_instance
+      Synth::Type::Optional.new(
+        wrapped_type: type_instance,
+        presence_frequency: presence_frequency
+      )
     end
 
     # Initialize with hash storage
@@ -221,12 +240,11 @@ module Synth
     sig { params(type_instance: T.untyped).returns(T.untyped) }
     def self.generate_value(type_instance)
       # All type instances should respond to .generate
-      if type_instance.respond_to?(:generate)
-        type_instance.generate
-      else
-        # Fallback for unknown types
-        nil
-      end
+      return type_instance.generate if type_instance.respond_to?(:generate)
+
+      # Fallback for unknown types
+      nil
     end
   end
+  # rubocop:enable Metrics/ClassLength
 end

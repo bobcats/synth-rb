@@ -32,11 +32,11 @@ module Synth
 
     # Default configuration constants
     DEFAULT_BOOLEAN_FREQUENCY = 0.5
-    DEFAULT_INTEGER_RANGE = (0..1000).freeze
-    DEFAULT_ARRAY_LENGTH = (1..5).freeze
+    DEFAULT_INTEGER_RANGE = (0..1000)
+    DEFAULT_ARRAY_LENGTH = (1..5)
     DEFAULT_PRESENCE_FREQUENCY = 0.5
     # Default time range: 1 year ago to now
-    DEFAULT_TIME_RANGE = (::Time.now - (365 * 24 * 60 * 60)..::Time.now).freeze
+    DEFAULT_TIME_RANGE = (::Time.now - (365 * 24 * 60 * 60)..::Time.now)
 
     # All types must implement generate as an instance method
     sig { abstract.returns(T.untyped) }
@@ -263,11 +263,7 @@ module Synth
 
         actual_length.times.map do
           # If element_type is a type instance, call generate
-          if element_type.respond_to?(:generate)
-            element_type.generate
-          else
-            nil
-          end
+          element_type.generate if element_type.respond_to?(:generate)
         end
       end
 
@@ -277,7 +273,7 @@ module Synth
       def self.normalize_element_type(type, options = {})
         # Use Schema's normalization to handle all type conversions consistently
         # This ensures arrays of schemas work correctly
-        require_relative 'schema' unless defined?(Synth::Schema)
+        require_relative "schema" unless defined?(Synth::Schema)
         Synth::Schema.normalize_type_to_instance(type, options)
       end
     end
@@ -379,11 +375,9 @@ module Synth
       def generate
         # Return nil based on presence frequency
         # presence_frequency = 0.7 means 70% chance of being present (not nil)
-        if rand < presence_frequency
-          wrapped_type.generate
-        else
-          nil
-        end
+        return unless rand < presence_frequency
+
+        wrapped_type.generate
       end
     end
   end
